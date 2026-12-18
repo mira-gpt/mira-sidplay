@@ -35,5 +35,16 @@ set `SIDPLAYFP` to a custom executable supporting `--midi=off|follow`,
 Set **Original BPM** to the tune's native tempo. Select **MIDI Follow** and
 route one ALSA MIDI master to SIDPlayFP Clock In. Waiting means the player
 needs a transport start or downbeat and clock pulses. Changing subtunes
-restarts the engine, so reconnect the MIDI port if necessary.
+restarts the engine. With the studio auto-connect build each launch subscribes
+to ALSA Midi Through port 0. Set `SID_MIDI_SOURCE=none` for manual routing
+or specify a different ALSA client:port. Use only one clock source.
 The GUI uses a private socket, separate from other studio players.
+
+## Live mixer
+
+Studio builds advertising `--levels=` show SID 1, SID 2, SID 3 and Master.
+All four sliders start at 100% and stay set across songs and subtunes until
+the app closes. Master goes up to 200% on supported builds, with a mark at
+100%. Boosting loud tunes can cause clipping. Each voice slider acts before the chip filter, across all
+chips. Master also controls samples and the output of MIDI time stretching.
+The controls do not edit the tune. Stock sidplayfp lacks this mixer.

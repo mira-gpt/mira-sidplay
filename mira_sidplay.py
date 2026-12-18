@@ -71,9 +71,41 @@ class Player(Gtk.Window):
         self.bpm.set_value(125)
         row.add(self.bpm)
         row.set_sensitive(self.dj)
+        self.levels = []
+        self.level_timer = None
+        self.level_pending = False
+        if self.dj and b"--levels=" in help_text:
+            mixer = Gtk.Grid(column_spacing=12, row_spacing=3)
+            box.add(mixer)
+            for index, name in enumerate(("SID 1", "SID 2", "SID 3", "Master")):
+                maximum = 200 if name == "Master" and b"master 0-200%" in help_text else 100
+                slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, maximum, 1)
+                if maximum > 100:
+                    slider.add_mark(100, Gtk.PositionType.BOTTOM, None)
+                slider.set_hexpand(True)
+                slider.set_value_pos(Gtk.PositionType.RIGHT)
+                slider.set_digits(0)
+                slider.set_value(100)
+                slider.connect("format-value", lambda _, value: f"{value:.0f}%")
+                slider.connect("value-changed", self.level_changed)
+                slider.get_accessible().set_name(name)
+                mixer.attach(Gtk.Label(label=name, xalign=0), 0, index, 1, 1)
+                mixer.attach(slider, 1, index, 1, 1)
+                self.levels.append(slider)
+        folders = Gtk.Box(spacing=10, homogeneous=True)
+        box.add(folders)
+        self.hvsc_config = Path(GLib.get_user_config_dir()) / "mira-sidplay" / "hvsc-folder"
+        try:
+            self.hvsc = self.hvsc_config.read_text(encoding="utf-8").rstrip("\n")
+        except (OSError, UnicodeError):
+            self.hvsc = os.getenv("HVSC_BASE", "")
+        self.hvsc_button = Gtk.Button(label="HVSC Folder…")
+        self.hvsc_button.set_tooltip_text(self.hvsc or "Select your SID collection")
+        self.hvsc_button.connect("clicked", self.choose_hvsc)
+        folders.add(self.hvsc_button)
         roms = Gtk.Button(label="ROM folder…")
         roms.connect("clicked", self.choose_roms)
-        box.add(roms)
+        folders.add(roms)
         self.follow.connect("toggled", lambda w: self.control(
             "sync follow" if w.get_active() else "sync off"))
         self.bpm.connect("value-changed", lambda w: self.control(f"bpm {w.get_value():.2f}"))
@@ -82,9 +114,30 @@ class Player(Gtk.Window):
         self.connect("destroy", self.close_player)
         self.timer = GLib.timeout_add(500, self.refresh)
 
+    def choose_hvsc(self, button):
+        dialog = Gtk.FileChooserNative.new("Choose HVSC folder", self,
+                                           Gtk.FileChooserAction.SELECT_FOLDER, "Use", "Cancel")
+        if os.path.isdir(self.hvsc):
+            dialog.set_current_folder(self.hvsc)
+        if dialog.run() == Gtk.ResponseType.ACCEPT:
+            folder = dialog.get_filename()
+            try:
+                if not folder or not os.path.isdir(folder) or not os.access(folder, os.R_OK | os.X_OK):
+                    raise ValueError("Choose a readable local folder")
+                self.hvsc_config.parent.mkdir(parents=True, exist_ok=True)
+                GLib.file_set_contents(str(self.hvsc_config), folder.encode("utf-8"))
+                self.hvsc = folder
+                button.set_tooltip_text(folder)
+                self.status.set_text(f"HVSC folder saved: {Path(folder).name}")
+            except (OSError, ValueError, GLib.Error) as exc:
+                self.status.set_text(str(exc))
+        dialog.destroy()
+
     def choose(self):
         dialog = Gtk.FileChooserNative.new("Open SID", self, Gtk.FileChooserAction.OPEN,
                                            "Open", "Cancel")
+        if os.path.isdir(self.hvsc):
+            dialog.set_current_folder(self.hvsc)
         filt = Gtk.FileFilter()
         filt.set_name("SID tunes")
         filt.add_pattern("*.[sS][iI][dD]")
@@ -145,6 +198,19 @@ class Player(Gtk.Window):
             self.tune.set_value((self.tune.get_value_as_int() - 1 + delta) % self.count + 1)
             self.play()
 
+    def level_string(self):
+        return ",".join(str(round(slider.get_value())) for slider in self.levels)
+
+    def level_changed(self, _):
+        if self.process and self.level_timer is None:
+            self.level_timer = GLib.timeout_add(35, self.send_levels)
+
+    def send_levels(self):
+        self.level_timer = None
+        if self.process:
+            self.level_pending = not self.control("levels " + self.level_string())
+        return False
+
     def play(self):
         if not self.path:
             return self.choose()
@@ -152,6 +218,10 @@ class Player(Gtk.Window):
         self.tune.update()
         args = [self.engine, "-q2", "-t0", f"-o{self.tune.get_value_as_int()}"]
         env = os.environ.copy()
+        if self.levels:
+            args.append("--levels=" + self.level_string())
+        if os.path.isdir(self.hvsc):
+            env["HVSC_BASE"] = self.hvsc
         if hasattr(self, "rom_data"):
             env["XDG_DATA_HOME"] = str(self.rom_data)
         if self.dj:
@@ -185,6 +255,7 @@ class Player(Gtk.Window):
                 self.status.set_text("Playing · MIDI off")
             else:
                 self.status.set_text(f"Playing · MIDI Follow · {state['midi_bpm']} BPM")
+            return True
         except (OSError, ValueError, KeyError):
             self.status.set_text("Player control unavailable")
 
@@ -192,13 +263,20 @@ class Player(Gtk.Window):
         if self.process:
             code = self.process.poll()
             if code is None:
-                self.control("status")
+                if self.level_pending and self.level_timer is None:
+                    self.send_levels()
+                else:
+                    self.control("status")
             else:
                 self.process = None
                 self.status.set_text("Finished" if not code else f"Player exited ({code})")
         return True
 
     def stop(self):
+        if self.level_timer is not None:
+            GLib.source_remove(self.level_timer)
+            self.level_timer = None
+        self.level_pending = False
         if self.process:
             self.process.terminate()
             try:
