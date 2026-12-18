@@ -13,7 +13,16 @@ or Ubuntu the packages are `python3-gi gir1.2-gtk-3.0 sidplayfp`.
     /usr/bin/python3 mira_sidplay.py /path/to/tune.sid
 
 Opening a file starts playback. Play restarts the selected subtune; Stop
-ends playback. The arrow buttons wrap around the subtune list.
+ends playback. Type a **Tune #** and press Enter or Play. The arrow buttons
+wrap around the subtune list.
+
+## Optional C64 ROMs
+
+Most tunes work without ROMs. For tunes that need them, choose **ROM folder…**
+and press Play. Supply your own files named `kernal` (8192 bytes), `basic`
+(8192 bytes) or `chargen` (4096 bytes), optionally ending in .rom or .bin.
+The selection lasts for this session and uses temporary links, not copies.
+Explicit ROM paths in sidplayfp.ini take precedence. No ROMs are included.
 
 ## Optional MIDI Follow
 

@@ -54,8 +54,14 @@ class Player(Gtk.Window):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda _, action=func: action())
             controls.add(button)
-        self.tune = Gtk.Label(label="Tune —")
+        controls.add(Gtk.Label(label="Tune #"))
+        self.tune = Gtk.SpinButton.new_with_range(1, 1, 1)
+        self.tune.set_sensitive(False)
+        self.tune.set_numeric(True)
+        self.tune.connect("activate", lambda _: self.play())
         controls.add(self.tune)
+        self.total = Gtk.Label(label="/ —")
+        controls.add(self.total)
         row = Gtk.Box(spacing=10)
         box.add(row)
         self.follow = Gtk.CheckButton(label="MIDI Follow")
@@ -65,6 +71,9 @@ class Player(Gtk.Window):
         self.bpm.set_value(125)
         row.add(self.bpm)
         row.set_sensitive(self.dj)
+        roms = Gtk.Button(label="ROM folder…")
+        roms.connect("clicked", self.choose_roms)
+        box.add(roms)
         self.follow.connect("toggled", lambda w: self.control(
             "sync follow" if w.get_active() else "sync off"))
         self.bpm.connect("value-changed", lambda w: self.control(f"bpm {w.get_value():.2f}"))
@@ -84,6 +93,37 @@ class Player(Gtk.Window):
             self.load(Path(dialog.get_filename()))
         dialog.destroy()
 
+    def choose_roms(self, button):
+        dialog = Gtk.FileChooserNative.new("Choose local C64 ROM folder", self,
+                                           Gtk.FileChooserAction.SELECT_FOLDER, "Use", "Cancel")
+        if dialog.run() == Gtk.ResponseType.ACCEPT:
+            try:
+                names = self.set_roms(Path(dialog.get_filename()))
+                button.set_label("ROMs: " + ", ".join(names))
+                self.status.set_text("ROM folder selected for next playback")
+            except (OSError, ValueError) as exc:
+                self.status.set_text(str(exc))
+        dialog.destroy()
+
+    def set_roms(self, folder):
+        files = {}
+        for name, size in (("kernal", 8192), ("basic", 8192), ("chargen", 4096)):
+            for suffix in ("", ".rom", ".bin"):
+                path = folder / (name + suffix)
+                if path.is_file():
+                    if path.stat().st_size != size or not os.access(path, os.R_OK):
+                        raise ValueError(f"{path.name}: expected {size} readable bytes")
+                    files[name] = path.absolute()
+                    break
+        if not files:
+            raise ValueError("No kernal, basic or chargen files found")
+        data = Path(tempfile.mkdtemp(dir=self.runtime.name))
+        (data / "sidplayfp").mkdir()
+        for name, path in files.items():
+            (data / "sidplayfp" / name).symlink_to(path)
+        self.rom_data = data
+        return list(files)
+
     def load(self, path):
         try:
             title, artist, count, first = metadata(path)
@@ -91,23 +131,29 @@ class Player(Gtk.Window):
             self.status.set_text(str(exc))
             return
         self.stop()
-        self.path, self.count, self.number = path.absolute(), count, first
+        self.path, self.count = path.absolute(), count
+        self.tune.set_range(1, count)
+        self.tune.set_value(first)
+        self.tune.set_sensitive(True)
+        self.total.set_text(f"/ {count}")
         self.title_label.set_markup("<big><b>" + GLib.markup_escape_text(title) + "</b></big>")
         self.artist.set_text(artist)
         self.play()
 
     def step(self, delta):
         if self.path:
-            self.number = (self.number - 1 + delta) % self.count + 1
+            self.tune.set_value((self.tune.get_value_as_int() - 1 + delta) % self.count + 1)
             self.play()
 
     def play(self):
         if not self.path:
             return self.choose()
         self.stop()
-        self.tune.set_text(f"Tune {self.number}/{self.count}")
-        args = [self.engine, "-q2", "-t0", f"-o{self.number}"]
+        self.tune.update()
+        args = [self.engine, "-q2", "-t0", f"-o{self.tune.get_value_as_int()}"]
         env = os.environ.copy()
+        if hasattr(self, "rom_data"):
+            env["XDG_DATA_HOME"] = str(self.rom_data)
         if self.dj:
             env.pop("DJ_CONTROL_GID", None)
             env["SID_CONTROL_DIR"] = self.runtime.name
