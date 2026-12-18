@@ -16,6 +16,12 @@ Opening a file starts playback. Play restarts the selected subtune; Stop
 ends playback. Type a **Tune #** and press Enter or Play. The arrow buttons
 wrap around the subtune list.
 
+On studio builds with loop support, **↻ Loop** repeats the selected subtune
+from the beginning. Toggle it before or during playback. The engine uses
+the HVSC song length or configured default, falling back to three minutes.
+Hover over Loop to see the duration. Loop off keeps the original unlimited
+playback. In MIDI Follow the next pass waits for a new downbeat.
+
 ## Optional C64 ROMs
 
 Most tunes work without ROMs. For tunes that need them, choose **ROM folder…**

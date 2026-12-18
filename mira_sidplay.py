@@ -62,6 +62,12 @@ class Player(Gtk.Window):
         controls.add(self.tune)
         self.total = Gtk.Label(label="/ —")
         controls.add(self.total)
+        self.loop = None
+        if self.dj and b"--loop=on|off" in help_text:
+            self.loop = Gtk.ToggleButton(label="↻ Loop")
+            self.loop.set_tooltip_text("Repeat this subtune from the start")
+            self.loop.connect("toggled", lambda _: self.control(self.loop_command()))
+            controls.add(self.loop)
         row = Gtk.Box(spacing=10)
         box.add(row)
         self.follow = Gtk.CheckButton(label="MIDI Follow")
@@ -211,12 +217,17 @@ class Player(Gtk.Window):
             self.level_pending = not self.control("levels " + self.level_string())
         return False
 
+    def loop_command(self):
+        return "loop on" if self.loop.get_active() else "loop off"
+
     def play(self):
         if not self.path:
             return self.choose()
         self.stop()
         self.tune.update()
-        args = [self.engine, "-q2", "-t0", f"-o{self.tune.get_value_as_int()}"]
+        args = [self.engine, "-q2", f"-o{self.tune.get_value_as_int()}"]
+        args.append("--loop=" + ("on" if self.loop.get_active() else "off")
+                    if self.loop is not None else "-t0")
         env = os.environ.copy()
         if self.levels:
             args.append("--levels=" + self.level_string())
@@ -248,6 +259,11 @@ class Player(Gtk.Window):
             if not reply.startswith("ok "):
                 raise ValueError(reply)
             state = dict(item.split("=", 1) for item in reply.split()[1:])
+            if self.loop is not None:
+                seconds = round(int(state["loop_ms"]) / 1000)
+                self.loop.set_tooltip_text(f"Repeat this subtune after {seconds // 60}:{seconds % 60:02}")
+                if command == "status" and bool(int(state["loop"])) != self.loop.get_active():
+                    return self.control(self.loop_command())
             sync = state["sync"]
             if sync == "waiting":
                 self.status.set_text("Waiting for MIDI clock…")
