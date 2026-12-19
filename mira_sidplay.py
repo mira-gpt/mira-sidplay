@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -139,8 +141,9 @@ class Player(Gtk.Window):
         box.add(self.search_info)
         self.index = None
         self.scanning = False
-        self.results = Gtk.ListStore(str)
+        self.results = Gtk.ListStore(str, str)
         view = Gtk.TreeView(model=self.results, headers_visible=False, enable_search=False)
+        view.append_column(Gtk.TreeViewColumn("Played", Gtk.CellRendererText(), text=1))
         view.append_column(Gtk.TreeViewColumn("SID", Gtk.CellRendererText(), text=0))
         view.connect("row-activated", lambda _, row, col: self.open_result(row))
         self.matches = Gtk.ScrolledWindow()
@@ -207,6 +210,18 @@ class Player(Gtk.Window):
         folders = Gtk.Box(spacing=10, homogeneous=True)
         box.add(folders)
         self.hvsc_config = Path(GLib.get_user_config_dir()) / "mira-sidplay" / "hvsc-folder"
+        self.play_db = self.hvsc_config.with_name("plays.sqlite")
+        self.plays = {}
+        self.play_counted = False
+        self.play_label = Gtk.Label()
+        box.add(self.play_label)
+        try:
+            self.play_db.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.play_db, timeout=0.25)) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS plays (path TEXT PRIMARY KEY, count INTEGER NOT NULL)")
+                self.plays = dict(db.execute("SELECT path, count FROM plays"))
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Could not load play counts: {exc}", file=sys.stderr)
         self.output_config = self.hvsc_config.with_name("headphones")
         try:
             self.output = self.output_config.read_text().strip()
@@ -317,7 +332,8 @@ class Player(Gtk.Window):
             return
         for key, name in self.index:
             if all(word in key for word in words):
-                self.results.append([name])
+                path = os.path.abspath(os.path.join(self.hvsc, name))
+                self.results.append([name, f"{self.plays.get(path, 0)}×"])
                 if len(self.results) == 250:
                     break
         self.matches.set_visible(bool(len(self.results)))
@@ -424,6 +440,7 @@ class Player(Gtk.Window):
             return
         self.stop()
         self.path, self.count = path.absolute(), count
+        self.play_label.set_text(f"Played: {self.plays.get(str(self.path), 0)}")
         # Range changes can emit value-changed too. Only persist user edits.
         self.choice_file = None
         self.tune.set_range(1, count)
@@ -519,6 +536,7 @@ class Player(Gtk.Window):
             self.process = subprocess.Popen(args + [str(self.path)], env=env,
                                             stdin=subprocess.DEVNULL)
             self.playing = not self.dj
+            self.play_counted = False
             self.status.set_text("Starting…" if self.dj else "Playing · MIDI unavailable")
         except OSError as exc:
             self.status.set_text(str(exc))
@@ -552,6 +570,24 @@ class Player(Gtk.Window):
         except (OSError, ValueError, KeyError):
             self.status.set_text("Player control unavailable")
 
+    def count_play(self):
+        if self.play_counted or not self.playing:
+            return
+        self.play_counted = True
+        path = str(self.path)
+        try:
+            with closing(sqlite3.connect(self.play_db, timeout=0.25)) as db, db:
+                db.execute("INSERT INTO plays VALUES (?, 1) ON CONFLICT(path) DO UPDATE SET count=count+1", (path,))
+                count, = db.execute("SELECT count FROM plays WHERE path=?", (path,)).fetchone()
+        except sqlite3.Error as exc:
+            print(f"Could not save play count: {exc}", file=sys.stderr)
+            return
+        self.plays[path] = count
+        self.play_label.set_text(f"Played: {count}")
+        for row in self.results:
+            if os.path.abspath(os.path.join(self.hvsc, row[0])) == path:
+                row[1] = f"{count}×"
+
     def refresh(self):
         if self.process:
             code = self.process.poll()
@@ -560,6 +596,7 @@ class Player(Gtk.Window):
                     self.send_levels()
                 else:
                     self.control("status")
+                self.count_play()
             else:
                 self.process = None
                 self.playing = False
